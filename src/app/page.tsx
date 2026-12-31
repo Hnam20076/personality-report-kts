@@ -1,12 +1,7 @@
-import Link from "next/link";
+import { PublicReportList } from "@/components/PublicReportList";
 import { StartQuizForm } from "@/components/StartQuizForm";
-import { listPublicReports } from "@/lib/db";
 
-export const dynamic = "force-dynamic";
-
-export default async function HomePage() {
-  const reports = await listPublicReports(30);
-
+export default function HomePage() {
   return (
     <div className="space-y-10">
       <section className="grid gap-8 lg:grid-cols-12 lg:items-start">
@@ -42,7 +37,7 @@ export default async function HomePage() {
               <div className="text-xs font-semibold text-blue-700">Bước 3</div>
               <div className="mt-1 text-sm font-semibold text-slate-900">Báo cáo độc lập</div>
               <p className="mt-1 text-xs text-slate-600">
-                Đối chiếu kho bài đã tạo để tránh trùng ý tưởng, xem công khai qua link.
+                Đối chiếu kho bài đã tạo để tránh trùng ý tưởng, chia sẻ công khai qua link.
               </p>
             </div>
           </div>
@@ -57,62 +52,7 @@ export default async function HomePage() {
         </div>
       </section>
 
-      <section className="space-y-4">
-        <div className="flex flex-wrap items-end justify-between gap-2 border-b border-slate-200 pb-3">
-          <div>
-            <h2 className="text-xl font-bold text-slate-900">
-              Danh sách báo cáo công khai ({reports.length})
-            </h2>
-            <p className="text-sm text-slate-500">
-              Mọi người đều có thể xem kết quả phân tích tính cách và bài báo cáo độc lập của từng cá nhân.
-            </p>
-          </div>
-        </div>
-
-        {reports.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">
-            Chưa có bài khảo sát nào được tạo. Hãy nhập họ tên ở khung trên để tạo báo cáo đầu tiên.
-          </div>
-        ) : (
-          <div className="grid gap-4 md:grid-cols-2">
-            {reports.map((item) => {
-              const uniquenessPct = Math.max(0, Math.round((1 - item.similarityScore) * 100));
-              return (
-                <Link
-                  key={item.id}
-                  href={`/report/${item.id}`}
-                  className="group flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 transition hover:border-blue-400 hover:shadow-sm"
-                >
-                  <div>
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="inline-flex items-center rounded-md bg-blue-50 px-2.5 py-0.5 text-xs font-semibold text-blue-700">
-                        {item.personalityCode} · {item.archetype}
-                      </span>
-                      <span className="text-xs font-medium text-emerald-700">
-                        Khác biệt {uniquenessPct}%
-                      </span>
-                    </div>
-                    <h3 className="mt-3 text-base font-bold text-slate-900 group-hover:text-blue-700">
-                      {item.title}
-                    </h3>
-                    <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-slate-600">
-                      {item.angleSummary}
-                    </p>
-                  </div>
-
-                  <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3 text-xs text-slate-500">
-                    <span>
-                      <strong className="text-slate-700">{item.fullName}</strong>
-                      {item.identifier ? ` · ${item.identifier}` : ""}
-                    </span>
-                    <span>{new Date(item.createdAt).toLocaleDateString("vi-VN")}</span>
-                  </div>
-                </Link>
-              );
-            })}
-          </div>
-        )}
-      </section>
+      <PublicReportList />
     </div>
   );
 }

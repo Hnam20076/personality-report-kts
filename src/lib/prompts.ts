@@ -1,6 +1,11 @@
-import type { ExclusionRecord } from "./db";
 import type { PersonalityProfile, QuizAnswer } from "./quiz";
 import { QUIZ_QUESTIONS } from "./quiz";
+
+export interface PromptExclusionItem {
+  title: string;
+  angleSummary: string;
+  headings: string[];
+}
 
 export const ASSIGNMENT_TOPIC =
   "Tiểu luận môn Kỹ Thuật Số (71ELEC30083) — Trường Đại học Văn Lang";
@@ -58,7 +63,7 @@ export function buildUniqueReportPrompt(params: {
   fullName: string;
   identifier?: string;
   profile: PersonalityProfile;
-  exclusions: ExclusionRecord[];
+  exclusions: PromptExclusionItem[];
   rewriteReason?: string;
 }): string {
   const { fullName, identifier, profile, exclusions, rewriteReason } = params;

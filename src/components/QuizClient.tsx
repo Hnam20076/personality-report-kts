@@ -2,6 +2,12 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
+import {
+  buildUniqueClientReport,
+  getDefaultSampleReports,
+  STORAGE_KEY,
+  type ClientReportRecord,
+} from "@/lib/local-report";
 import type { QuizAnswer, QuizQuestion } from "@/lib/quiz";
 
 interface QuizClientProps {
@@ -64,38 +70,45 @@ export function QuizClient({ questions }: QuizClientProps) {
     }
   }
 
-  async function handleSubmitQuiz() {
+  function handleSubmitQuiz() {
     if (!allAnswered || submitting) return;
     setSubmitting(true);
     setSubmitError("");
 
-    const payloadAnswers: QuizAnswer[] = questions.map((q) => ({
-      questionId: q.id,
-      optionId: answers[q.id],
-    }));
-
     try {
-      const res = await fetch("/api/submissions", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          fullName,
-          identifier,
-          answers: payloadAnswers,
-        }),
-      });
+      const payloadAnswers: QuizAnswer[] = questions.map((q) => ({
+        questionId: q.id,
+        optionId: answers[q.id],
+      }));
 
-      const data = (await res.json()) as { reportId?: string; error?: string };
-      if (!res.ok || !data.reportId) {
-        setSubmitError(data.error || "Không thể tạo báo cáo. Vui lòng thử lại.");
-        setSubmitting(false);
-        return;
+      let existing: ClientReportRecord[] = [];
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw) existing = JSON.parse(raw) as ClientReportRecord[];
+      } catch {
+        existing = [];
       }
 
+      const exclusionPool = [...existing, ...getDefaultSampleReports()].map((item) => ({
+        title: item.title,
+        angleSummary: item.angleSummary,
+        contentMd: item.contentMd,
+      }));
+
+      const newReport = buildUniqueClientReport({
+        fullName,
+        identifier,
+        answers: payloadAnswers,
+        exclusions: exclusionPool,
+      });
+
+      const updated = [newReport, ...existing].slice(0, 50);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
       sessionStorage.removeItem("kts_respondent_info");
-      router.push(`/report/${data.reportId}`);
+
+      router.push(`/report/?r=${encodeURIComponent(newReport.shareToken)}`);
     } catch {
-      setSubmitError("Lỗi kết nối máy chủ. Vui lòng kiểm tra mạng và thử lại.");
+      setSubmitError("Không thể tạo báo cáo lúc này. Vui lòng thử lại.");
       setSubmitting(false);
     }
   }

@@ -1,11 +1,12 @@
+"use client";
+
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { useSearchParams } from "next/navigation";
+import { useMemo } from "react";
 import { MarkdownView } from "@/components/MarkdownView";
 import { ReportActions } from "@/components/ReportActions";
-import { getReportDetail } from "@/lib/db";
+import { decodeShareToken, getDefaultSampleReports } from "@/lib/local-report";
 import { QUIZ_QUESTIONS } from "@/lib/quiz";
-
-export const dynamic = "force-dynamic";
 
 const AXIS_LABELS = [
   { key: "analytical" as const, left: "Trực giác tổng quan", right: "Thực chứng dữ liệu" },
@@ -14,10 +15,17 @@ const AXIS_LABELS = [
   { key: "practical" as const, left: "Nền tảng lý thuyết", right: "Ứng dụng thực hành" },
 ];
 
-export default async function ReportPage(props: { params: Promise<{ id: string }> }) {
-  const { id } = await props.params;
-  const report = await getReportDetail(id);
-  if (!report) notFound();
+export function ReportViewClient() {
+  const searchParams = useSearchParams();
+  const token = searchParams.get("r");
+
+  const report = useMemo(() => {
+    if (token) {
+      const decoded = decodeShareToken(token);
+      if (decoded) return decoded;
+    }
+    return getDefaultSampleReports()[0];
+  }, [token]);
 
   const uniquenessPct = Math.max(0, Math.round((1 - report.similarityScore) * 100));
   const answerLookup = new Map(report.answers.map((a) => [a.questionId, a.optionId]));
@@ -35,31 +43,26 @@ export default async function ReportPage(props: { params: Promise<{ id: string }
         />
       </div>
 
-      {/* Khối 1: Hồ sơ người thực hiện & Phân tích tính cách */}
       <section className="no-print rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="rounded-md bg-blue-50 px-2.5 py-1 text-xs font-bold text-blue-700">
-                {report.profile.code} · {report.profile.archetype}
-              </span>
-              <span className="rounded-md bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">
-                Độ khác biệt ngôn từ: {uniquenessPct}%
-              </span>
-              <span className="rounded-md bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-600">
-                {report.generationMode === "gemini" ? "Sinh bằng Gemini AI" : "Động cơ cá thể hóa"}
-              </span>
-            </div>
-            <h1 className="mt-3 text-xl font-bold text-slate-900 sm:text-2xl">{report.fullName}</h1>
-            <p className="mt-1 text-xs text-slate-500">
-              {report.identifier ? `MSSV / Lớp: ${report.identifier} · ` : ""}
-              Hoàn thành lúc {new Date(report.createdAt).toLocaleString("vi-VN")}
-            </p>
-            <p className="mt-3 max-w-3xl text-sm leading-relaxed text-slate-700">
-              {report.profile.summary}
-            </p>
-          </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="rounded-md bg-blue-50 px-2.5 py-1 text-xs font-bold text-blue-700">
+            {report.profile.code} · {report.profile.archetype}
+          </span>
+          <span className="rounded-md bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">
+            Độ khác biệt ngôn từ: {uniquenessPct}%
+          </span>
+          <span className="rounded-md bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-600">
+            GitHub Pages · Link chia sẻ công khai
+          </span>
         </div>
+        <h1 className="mt-3 text-xl font-bold text-slate-900 sm:text-2xl">{report.fullName}</h1>
+        <p className="mt-1 text-xs text-slate-500">
+          {report.identifier ? `MSSV / Lớp: ${report.identifier} · ` : ""}
+          Hoàn thành lúc {new Date(report.createdAt).toLocaleString("vi-VN")}
+        </p>
+        <p className="mt-3 max-w-3xl text-sm leading-relaxed text-slate-700">
+          {report.profile.summary}
+        </p>
 
         <div className="mt-6 grid gap-4 sm:grid-cols-2">
           {AXIS_LABELS.map((axis) => {
@@ -80,7 +83,6 @@ export default async function ReportPage(props: { params: Promise<{ id: string }
         </div>
       </section>
 
-      {/* Khối 2: Phân tích từ bài trắc nghiệm — Người dùng muốn làm báo cáo như thế nào? */}
       <section className="no-print rounded-2xl border border-blue-200 bg-blue-50/40 p-6">
         <h2 className="text-lg font-bold text-slate-900">
           Phân tích từ bài trắc nghiệm: {report.fullName} muốn làm báo cáo như thế nào?
@@ -118,7 +120,7 @@ export default async function ReportPage(props: { params: Promise<{ id: string }
 
         <details className="mt-4 rounded-xl border border-slate-200 bg-white p-4">
           <summary className="cursor-pointer text-sm font-semibold text-slate-800">
-            Xem lại toàn bộ 10 câu trả lời đã lưu trong cơ sở dữ liệu
+            Xem lại toàn bộ 10 câu trả lời đã lưu
           </summary>
           <ol className="mt-3 space-y-2.5 border-t border-slate-100 pt-3 text-xs text-slate-700 sm:text-sm">
             {QUIZ_QUESTIONS.map((q, idx) => {
@@ -139,7 +141,6 @@ export default async function ReportPage(props: { params: Promise<{ id: string }
         </details>
       </section>
 
-      {/* Khối 3: Nội dung báo cáo cá thể hóa độc lập */}
       <section className="print-clean rounded-2xl border border-slate-200 bg-white p-6 shadow-xs sm:p-10">
         <MarkdownView content={report.contentMd} />
       </section>

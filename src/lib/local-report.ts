@@ -1,22 +1,25 @@
-import { GoogleGenAI } from "@google/genai";
-import type { ExclusionRecord } from "./db";
-import { auditAndCleanProse, computeMaxSimilarity, extractHeadings } from "./humanizer";
-import {
-  ASSIGNMENT_TOPIC,
-  buildPreferenceAnalysisPrompt,
-  buildUniqueReportPrompt,
-} from "./prompts";
-import type { PersonalityProfile, QuizAnswer, ReportPreference } from "./quiz";
+import { auditAndCleanProse, computeMaxSimilarity } from "./humanizer";
+import { QUIZ_QUESTIONS, scoreQuiz, type PersonalityProfile, type QuizAnswer } from "./quiz";
 
-export interface GeneratedReportResult {
-  topic: string;
+export interface StoredExclusion {
+  title: string;
+  angleSummary: string;
+  contentMd: string;
+}
+
+export interface ClientReportRecord {
+  id: string;
+  shareToken: string;
+  fullName: string;
+  identifier: string | null;
+  answers: QuizAnswer[];
+  profile: PersonalityProfile;
   title: string;
   angleSummary: string;
   headings: string[];
   contentMd: string;
   similarityScore: number;
-  generationMode: "gemini" | "local-engine";
-  updatedPreference: ReportPreference;
+  createdAt: string;
 }
 
 interface PerspectivePack {
@@ -114,9 +117,9 @@ Theo yêu cầu đề bài: xung \`CLK\` tác động cạnh lên, hai chân đi
 
 Khi mô phỏng kiểm chứng, cấp xung vuông 1 Hz vào \`CLK\` cạnh lên và gắn \`LOGICPROBE (BIG)\` vào 4 chân \`Q0..Q3\` để quan sát chuỗi đếm quay vòng từ 0 đến 14.`,
     q5Body: () => `### 5.1. Mạch đếm lên từ 1 đến 10
-Mạch cần hiển thị 10 giá trị từ \`01\` đến \`10\`. Phương án gọn và dễ kiểm soát trên Proteus là dùng hai IC đếm thập phân \`74LS192\` (hoặc 1 IC đếm nhị phân có nạp song song \`74LS161\` kết hợp giải mã) cấu hình đếm lên:
+Mạch cần hiển thị 10 giá trị từ \`01\` đến \`10\`. Phương án gọn và dễ kiểm soát trên Proteus là dùng hai IC đếm thập phân \`74LS192\` cấu hình đếm lên:
 - Hàng đơn vị đếm 1..9 rồi chuyển sang 0 đồng thời kích hàng chục lên 1 (hiển thị \`10\`).
-- Khi sang xung kế tiếp (trạng thái \`11\`, tức hàng chục = \`0001\` và hàng đơn vị = \`0001\`), cổng \`AND\` phát hiện điều kiện \`11\` sẽ kích nạp song song (\`PL\`) đưa hàng chục về \`0\` và hàng đơn vị về \`1\`.
+- Khi sang xung kế tiếp (trạng thái \`11\`, tức hàng chục = \`0001\` và hàng đơn vị = \`0001\`), cổng \`NAND\` phát hiện điều kiện \`11\` sẽ kích nạp song song (\`PL\`) đưa hàng chục về \`0\` và hàng đơn vị về \`1\`.
 - Mỗi tầng nối qua IC giải mã \`74LS47\` ra LED 7 đoạn Anode chung (\`7SEG-COM-ANODE\`) kèm điện trở hạn dòng 220 Ohm.
 
 ### 5.2. Mạch đếm từ 0000 đến 9999
@@ -386,8 +389,8 @@ Chu kỳ đếm là \`10^4 = 10.000\` trạng thái, tách thành 4 tầng Mod 1
 | m15 | 1 | 1 | 1 | 1 | 1 | 1 |
 
 Khoanh nhóm tối ưu trên bìa Karnaugh 4 biến cho ta:
-- \`Y1 = AB + AC + AD + BC + BD + CD\` (hoặc viết dạng gọn hơn để tiết kiệm cổng: \`Y1 = A(B + C + D) + B(C + D) + CD\`).
-- \`Y2 = ABC + ABD + ACD + BCD\` (dạng tối ưu cổng: \`Y2 = AB(C + D) + CD(A + B)\`).
+- \`Y1 = AB + AC + AD + BC + BD + CD\` (dạng thừa số chung tiết kiệm cổng: \`Y1 = A(B + C + D) + B(C + D) + CD\`).
+- \`Y2 = ABC + ABD + ACD + BCD\` (dạng thừa số chung: \`Y2 = AB(C + D) + CD(A + B)\`).
 
 Dạng rút gọn theo thừa số chung giúp giảm đáng kể số lượng cổng AND nhiều ngõ vào khi lắp mạch thực tế trên Proteus.`,
     conclusion: (profile) =>
@@ -629,33 +632,77 @@ function stableHash(input: string): number {
   return Math.abs(hash);
 }
 
-function selectUniquePerspective(
-  seedKey: string,
-  exclusions: ExclusionRecord[],
-): PerspectivePack {
-  const usedAngles = new Set(exclusions.map((e) => e.angleSummary.trim().toLowerCase()));
-  const available = PERSPECTIVE_PACKS.filter(
-    (pack) => !usedAngles.has(pack.angleSummary.trim().toLowerCase()),
-  );
-
-  const pool = available.length > 0 ? available : PERSPECTIVE_PACKS;
-  const idx = stableHash(seedKey) % pool.length;
-  return pool[idx];
+function toBase64Url(str: string): string {
+  const bytes = new TextEncoder().encode(str);
+  let binary = "";
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-function buildLocalReport(params: {
-  fullName: string;
-  identifier?: string;
-  profile: PersonalityProfile;
-  exclusions: ExclusionRecord[];
-  submissionId: string;
-}): GeneratedReportResult {
-  const { fullName, identifier, profile, exclusions, submissionId } = params;
-  const pack = selectUniquePerspective(`${fullName}:${profile.code}:${submissionId}`, exclusions);
-  const title = pack.titleTemplate(fullName);
-  const dateStr = new Date().toLocaleDateString("vi-VN");
+function fromBase64Url(encoded: string): string {
+  const padded = encoded.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((encoded.length + 3) % 4);
+  const binary = atob(padded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
 
-  // Cá thể hóa phần ghi chú định hướng riêng theo 10 câu trả lời của từng người
+interface SharePayload {
+  n: string;
+  i?: string;
+  a: string;
+  p: string;
+  t: string;
+  s?: number;
+}
+
+export function encodeShareToken(payload: SharePayload): string {
+  return toBase64Url(JSON.stringify(payload));
+}
+
+export function decodeShareToken(token: string): ClientReportRecord | null {
+  try {
+    const parsed = JSON.parse(fromBase64Url(token)) as SharePayload;
+    if (!parsed.n || !parsed.a || parsed.a.length !== QUIZ_QUESTIONS.length) return null;
+
+    const answers: QuizAnswer[] = QUIZ_QUESTIONS.map((q, idx) => {
+      const ch = parsed.a[idx];
+      const optionId: "A" | "B" | "C" | "D" =
+        ch === "A" || ch === "B" || ch === "C" || ch === "D" ? ch : "A";
+      return { questionId: q.id, optionId };
+    });
+
+    const pack = PERSPECTIVE_PACKS.find((item) => item.id === parsed.p) ?? PERSPECTIVE_PACKS[0];
+    return assembleReport({
+      id: `share-${stableHash(token).toString(36)}`,
+      fullName: parsed.n,
+      identifier: parsed.i || null,
+      answers,
+      pack,
+      createdAt: parsed.t || new Date().toISOString(),
+      exclusions: [],
+      presetSimilarity: typeof parsed.s === "number" ? parsed.s : 0,
+    });
+  } catch {
+    return null;
+  }
+}
+
+function assembleReport(params: {
+  id: string;
+  fullName: string;
+  identifier: string | null;
+  answers: QuizAnswer[];
+  pack: PerspectivePack;
+  createdAt: string;
+  exclusions: StoredExclusion[];
+  presetSimilarity?: number;
+}): ClientReportRecord {
+  const { id, fullName, identifier, answers, pack, createdAt, exclusions, presetSimilarity } = params;
+  const profile = scoreQuiz(answers);
+  const title = pack.titleTemplate(fullName);
+  const dateStr = new Date(createdAt).toLocaleDateString("vi-VN");
+
   const personalizedSignals = profile.reportPreference.signals
     .map((signal, i) => `${i + 1}. ${signal}`)
     .join("\n");
@@ -727,170 +774,97 @@ ${pack.conclusion(profile)}
 4. Labcenter Electronics, *Proteus 8 Professional — ISIS Schematic Capture & VSM Simulation Reference Manual*.`;
 
   const audit = auditAndCleanProse(rawMarkdown);
-  const similarityScore = computeMaxSimilarity(
-    audit.cleanedText,
-    exclusions.map((e) => e.contentMd),
-  );
+  const similarityScore =
+    typeof presetSimilarity === "number"
+      ? presetSimilarity
+      : computeMaxSimilarity(
+          audit.cleanedText,
+          exclusions.map((e) => e.contentMd),
+        );
+
+  const answerCode = QUIZ_QUESTIONS.map(
+    (q) => answers.find((a) => a.questionId === q.id)?.optionId ?? "A",
+  ).join("");
+
+  const shareToken = encodeShareToken({
+    n: fullName,
+    i: identifier || undefined,
+    a: answerCode,
+    p: pack.id,
+    t: createdAt,
+    s: similarityScore,
+  });
 
   return {
-    topic: ASSIGNMENT_TOPIC,
+    id,
+    shareToken,
+    fullName,
+    identifier,
+    answers,
+    profile,
     title,
     angleSummary: pack.angleSummary,
     headings: audit.headings,
     contentMd: audit.cleanedText,
     similarityScore,
-    generationMode: "local-engine",
-    updatedPreference: profile.reportPreference,
+    createdAt,
   };
 }
 
-function parseSplitReport(rawText: string, fallbackTitle: string): {
-  title: string;
-  angleSummary: string;
-  contentMd: string;
-} {
-  const marker = "===CONTENT===";
-  const idx = rawText.indexOf(marker);
-  if (idx === -1) {
-    return {
-      title: fallbackTitle,
-      angleSummary: "Báo cáo Kỹ Thuật Số được cá thể hóa theo hồ sơ tính cách riêng.",
-      contentMd: rawText.trim(),
-    };
-  }
-
-  const metaRaw = rawText.slice(0, idx).replace(/```json|```/g, "").trim();
-  const contentMd = rawText.slice(idx + marker.length).trim();
-
-  try {
-    const parsed = JSON.parse(metaRaw) as { title?: string; angleSummary?: string };
-    return {
-      title: parsed.title?.trim() || fallbackTitle,
-      angleSummary:
-        parsed.angleSummary?.trim() || "Góc tiếp cận cá thể hóa theo hồ sơ tính cách.",
-      contentMd,
-    };
-  } catch {
-    return {
-      title: fallbackTitle,
-      angleSummary: "Góc tiếp cận cá thể hóa theo hồ sơ tính cách.",
-      contentMd,
-    };
-  }
-}
-
-export async function generatePersonalizedReport(params: {
+export function buildUniqueClientReport(params: {
   fullName: string;
   identifier?: string;
   answers: QuizAnswer[];
-  profile: PersonalityProfile;
-  exclusions: ExclusionRecord[];
-  submissionId: string;
-}): Promise<GeneratedReportResult> {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) {
-    return buildLocalReport(params);
-  }
+  exclusions: StoredExclusion[];
+  createdAt?: string;
+}): ClientReportRecord {
+  const createdAt = params.createdAt ?? new Date().toISOString();
+  const usedAngles = new Set(params.exclusions.map((e) => e.angleSummary.trim().toLowerCase()));
+  const available = PERSPECTIVE_PACKS.filter(
+    (pack) => !usedAngles.has(pack.angleSummary.trim().toLowerCase()),
+  );
+  const pool = available.length > 0 ? available : PERSPECTIVE_PACKS;
+  const seed = `${params.fullName}:${createdAt}:${params.answers.map((a) => a.optionId).join("")}`;
+  const pack = pool[stableHash(seed) % pool.length];
+  const id = `rpt-${Date.now().toString(36)}-${(stableHash(seed) % 99999).toString(36)}`;
 
-  const model = process.env.GEMINI_MODEL?.trim() || "gemini-2.5-flash";
-  const ai = new GoogleGenAI({ apiKey });
-
-  // Bước 1: Dùng Prompt 1 tinh chỉnh phân tích "người dùng muốn làm báo cáo như thế nào"
-  let updatedPreference = params.profile.reportPreference;
-  try {
-    const prefRes = await ai.models.generateContent({
-      model,
-      contents: buildPreferenceAnalysisPrompt(params.fullName, params.answers, params.profile),
-      config: { temperature: 0.3 },
-    });
-    const prefText = (prefRes.text ?? "").replace(/```json|```/g, "").trim();
-    const parsedPref = JSON.parse(prefText) as Partial<ReportPreference>;
-    if (parsedPref.summary && parsedPref.structureStyle && parsedPref.toneStyle) {
-      updatedPreference = {
-        ...updatedPreference,
-        structureStyle: parsedPref.structureStyle,
-        toneStyle: parsedPref.toneStyle,
-        evidenceStyle: parsedPref.evidenceStyle || updatedPreference.evidenceStyle,
-        depthLevel: parsedPref.depthLevel || updatedPreference.depthLevel,
-        focusPriority: parsedPref.focusPriority || updatedPreference.focusPriority,
-        summary: parsedPref.summary,
-      };
-    }
-  } catch {
-    // Giữ nguyên kết quả phân tích xác định từ scoreQuiz nếu gọi bước 1 thất bại
-  }
-
-  const enrichedProfile: PersonalityProfile = {
-    ...params.profile,
-    reportPreference: updatedPreference,
-  };
-
-  // Bước 2: Dùng Prompt 2 sinh báo cáo độc lập + Humanizer + Similarity Gate (tối đa 1 lần viết lại)
-  const existingContents = params.exclusions.map((e) => e.contentMd);
-  const fallbackTitle = `Tiểu luận Kỹ Thuật Số cá nhân hóa — ${params.fullName}`;
-
-  try {
-    let rewriteReason: string | undefined;
-    let bestResult: GeneratedReportResult | null = null;
-
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const prompt = buildUniqueReportPrompt({
-        fullName: params.fullName,
-        identifier: params.identifier,
-        profile: enrichedProfile,
-        exclusions: params.exclusions,
-        rewriteReason,
-      });
-
-      const res = await ai.models.generateContent({
-        model,
-        contents: prompt,
-        config: { temperature: attempt === 0 ? 0.8 : 0.95 },
-      });
-
-      const split = parseSplitReport(res.text ?? "", fallbackTitle);
-      const audit = auditAndCleanProse(split.contentMd);
-      const similarityScore = computeMaxSimilarity(audit.cleanedText, existingContents);
-      const headings = audit.headings.length > 0 ? audit.headings : extractHeadings(split.contentMd);
-
-      const candidate: GeneratedReportResult = {
-        topic: ASSIGNMENT_TOPIC,
-        title: split.title,
-        angleSummary: split.angleSummary,
-        headings,
-        contentMd: audit.cleanedText,
-        similarityScore,
-        generationMode: "gemini",
-        updatedPreference,
-      };
-
-      if (!bestResult || candidate.similarityScore < bestResult.similarityScore) {
-        bestResult = candidate;
-      }
-
-      if (similarityScore <= 0.2 && audit.tellsFound.length <= 1 && audit.cleanedText.length > 600) {
-        return candidate;
-      }
-
-      const reasons: string[] = [];
-      if (similarityScore > 0.2) {
-        reasons.push(`độ tương đồng ngôn từ đạt ${(similarityScore * 100).toFixed(1)}% (> 20%)`);
-      }
-      if (audit.tellsFound.length > 1) {
-        reasons.push(`còn dấu hiệu văn phong AI: ${audit.tellsFound.join(", ")}`);
-      }
-      rewriteReason = reasons.join("; ");
-    }
-
-    if (bestResult && bestResult.contentMd.length > 300) {
-      return bestResult;
-    }
-  } catch {
-    // shortcut: fallback về động cơ nội bộ khi Gemini API lỗi mạng hoặc hết quota, nâng cấp khi có retry/queue
-  }
-
-  return buildLocalReport({
-    ...params,
-    profile: enrichedProfile,
+  return assembleReport({
+    id,
+    fullName: params.fullName,
+    identifier: params.identifier?.trim() || null,
+    answers: params.answers,
+    pack,
+    createdAt,
+    exclusions: params.exclusions,
   });
+}
+
+export const STORAGE_KEY = "kts_public_reports_v1";
+
+export function getDefaultSampleReports(): ClientReportRecord[] {
+  const sample1 = assembleReport({
+    id: "sample-minh-anh",
+    fullName: "Nguyễn Minh Anh",
+    identifier: "71K30KTCD01",
+    answers: QUIZ_QUESTIONS.map((q) => ({ questionId: q.id, optionId: "A" })),
+    pack: PERSPECTIVE_PACKS[0],
+    createdAt: "2026-12-30T08:00:00.000Z",
+    exclusions: [],
+  });
+  const sample2 = assembleReport({
+    id: "sample-quoc-bao",
+    fullName: "Trần Quốc Bảo",
+    identifier: "71K30KTCD01",
+    answers: QUIZ_QUESTIONS.map((q) => ({ questionId: q.id, optionId: "B" })),
+    pack: PERSPECTIVE_PACKS[1],
+    createdAt: "2026-12-30T09:30:00.000Z",
+    exclusions: [
+      {
+        title: sample1.title,
+        angleSummary: sample1.angleSummary,
+        contentMd: sample1.contentMd,
+      },
+    ],
+  });
+  return [sample2, sample1];
 }
