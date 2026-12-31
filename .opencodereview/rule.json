@@ -1,0 +1,14 @@
+{
+  "rules": [
+    {
+      "path": "src/app/api/**/*.ts",
+      "rule": "Validate all request bodies with Zod, never expose stack traces or API keys to clients, and enforce non-empty full_name before saving submissions.",
+      "merge_system_rule": true
+    },
+    {
+      "path": "src/lib/**/*.ts",
+      "rule": "Check SQL parameterization (no string interpolation in SQL), deterministic uniqueness/anti-duplication checks, and graceful fallback when external AI API fails.",
+      "merge_system_rule": true
+    }
+  ]
+}
