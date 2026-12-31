@@ -1,15 +1,19 @@
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { createClient, type Client } from "@libsql/client";
+import { list, put } from "@vercel/blob";
 import type { PersonalityProfile, QuizAnswer } from "./quiz";
 
 let clientInstance: Client | null = null;
 let initPromise: Promise<void> | null = null;
 
+function useVercelBlob(): boolean {
+  return Boolean(process.env.BLOB_READ_WRITE_TOKEN?.trim()) && !process.env.DATABASE_URL?.trim();
+}
+
 function getDbUrl(): string {
   const configured = process.env.DATABASE_URL?.trim();
   if (configured) return configured;
-  // shortcut: trên Vercel không có DATABASE_URL thì lưu tạm ở /tmp để không lỗi read-only; gắn Turso/LibSQL để lưu bền vĩnh viễn
   if (process.env.VERCEL === "1") return "file:/tmp/app.db";
   return "file:data/app.db";
 }
@@ -88,7 +92,83 @@ export interface ExclusionRecord {
   contentMd: string;
 }
 
+export interface SaveRecordInput {
+  respondentId: string;
+  fullName: string;
+  identifier?: string;
+  submissionId: string;
+  answers: QuizAnswer[];
+  profile: PersonalityProfile;
+  reportId: string;
+  topic: string;
+  title: string;
+  angleSummary: string;
+  headings: string[];
+  contentMd: string;
+  similarityScore: number;
+  generationMode: "gemini" | "local-engine";
+}
+
+export interface PublicReportSummary {
+  id: string;
+  fullName: string;
+  identifier: string | null;
+  personalityCode: string;
+  archetype: string;
+  title: string;
+  angleSummary: string;
+  similarityScore: number;
+  generationMode: string;
+  createdAt: string;
+}
+
+export interface ReportDetail {
+  id: string;
+  fullName: string;
+  identifier: string | null;
+  answers: QuizAnswer[];
+  profile: PersonalityProfile;
+  topic: string;
+  title: string;
+  angleSummary: string;
+  headings: string[];
+  contentMd: string;
+  similarityScore: number;
+  generationMode: string;
+  createdAt: string;
+}
+
+async function fetchBlobReport(url: string): Promise<ReportDetail | null> {
+  try {
+    const res = await fetch(url, { cache: "no-store" });
+    if (!res.ok) return null;
+    return (await res.json()) as ReportDetail;
+  } catch {
+    return null;
+  }
+}
+
+async function listBlobReportDetails(limit = 30): Promise<ReportDetail[]> {
+  const { blobs } = await list({ prefix: "reports/", limit: Math.min(limit, 100) });
+  const sorted = [...blobs].sort(
+    (a, b) => new Date(b.uploadedAt).getTime() - new Date(a.uploadedAt).getTime(),
+  );
+  const details = await Promise.all(sorted.slice(0, limit).map((b) => fetchBlobReport(b.url)));
+  return details.filter((item): item is ReportDetail => item !== null);
+}
+
 export async function getRecentReportExclusions(limit = 30): Promise<ExclusionRecord[]> {
+  if (useVercelBlob()) {
+    const items = await listBlobReportDetails(limit);
+    return items.map((item) => ({
+      id: item.id,
+      title: item.title,
+      angleSummary: item.angleSummary,
+      headings: item.headings,
+      contentMd: item.contentMd,
+    }));
+  }
+
   const db = await ensureDbReady();
   const res = await db.execute({
     sql: `SELECT id, title, angle_summary, headings_json, content_md
@@ -107,27 +187,36 @@ export async function getRecentReportExclusions(limit = 30): Promise<ExclusionRe
   }));
 }
 
-export interface SaveRecordInput {
-  respondentId: string;
-  fullName: string;
-  identifier?: string;
-  submissionId: string;
-  answers: QuizAnswer[];
-  profile: PersonalityProfile;
-  reportId: string;
-  topic: string;
-  title: string;
-  angleSummary: string;
-  headings: string[];
-  contentMd: string;
-  similarityScore: number;
-  generationMode: "gemini" | "local-engine";
-}
-
 export async function saveSubmissionAndReport(input: SaveRecordInput): Promise<void> {
-  const db = await ensureDbReady();
   const now = new Date().toISOString();
 
+  if (useVercelBlob()) {
+    const record: ReportDetail = {
+      id: input.reportId,
+      fullName: input.fullName,
+      identifier: input.identifier ?? null,
+      answers: input.answers,
+      profile: input.profile,
+      topic: input.topic,
+      title: input.title,
+      angleSummary: input.angleSummary,
+      headings: input.headings,
+      contentMd: input.contentMd,
+      similarityScore: input.similarityScore,
+      generationMode: input.generationMode,
+      createdAt: now,
+    };
+
+    await put(`reports/${input.reportId}.json`, JSON.stringify(record), {
+      access: "public",
+      addRandomSuffix: false,
+      allowOverwrite: true,
+      contentType: "application/json; charset=utf-8",
+    });
+    return;
+  }
+
+  const db = await ensureDbReady();
   await db.batch(
     [
       {
@@ -177,20 +266,23 @@ export async function saveSubmissionAndReport(input: SaveRecordInput): Promise<v
   );
 }
 
-export interface PublicReportSummary {
-  id: string;
-  fullName: string;
-  identifier: string | null;
-  personalityCode: string;
-  archetype: string;
-  title: string;
-  angleSummary: string;
-  similarityScore: number;
-  generationMode: string;
-  createdAt: string;
-}
-
 export async function listPublicReports(limit = 30): Promise<PublicReportSummary[]> {
+  if (useVercelBlob()) {
+    const items = await listBlobReportDetails(limit);
+    return items.map((item) => ({
+      id: item.id,
+      fullName: item.fullName,
+      identifier: item.identifier,
+      personalityCode: item.profile.code,
+      archetype: item.profile.archetype,
+      title: item.title,
+      angleSummary: item.angleSummary,
+      similarityScore: item.similarityScore,
+      generationMode: item.generationMode,
+      createdAt: item.createdAt,
+    }));
+  }
+
   const db = await ensureDbReady();
   const res = await db.execute({
     sql: `SELECT
@@ -226,23 +318,16 @@ export async function listPublicReports(limit = 30): Promise<PublicReportSummary
   }));
 }
 
-export interface ReportDetail {
-  id: string;
-  fullName: string;
-  identifier: string | null;
-  answers: QuizAnswer[];
-  profile: PersonalityProfile;
-  topic: string;
-  title: string;
-  angleSummary: string;
-  headings: string[];
-  contentMd: string;
-  similarityScore: number;
-  generationMode: string;
-  createdAt: string;
-}
-
 export async function getReportDetail(id: string): Promise<ReportDetail | null> {
+  if (useVercelBlob()) {
+    const safeId = id.replace(/[^a-zA-Z0-9_-]/g, "");
+    if (!safeId) return null;
+    const { blobs } = await list({ prefix: `reports/${safeId}.json`, limit: 1 });
+    const match = blobs.find((b) => b.pathname === `reports/${safeId}.json`);
+    if (!match) return null;
+    return fetchBlobReport(match.url);
+  }
+
   const db = await ensureDbReady();
   const res = await db.execute({
     sql: `SELECT
