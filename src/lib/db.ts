@@ -7,7 +7,11 @@ let clientInstance: Client | null = null;
 let initPromise: Promise<void> | null = null;
 
 function getDbUrl(): string {
-  return process.env.DATABASE_URL?.trim() || "file:data/app.db";
+  const configured = process.env.DATABASE_URL?.trim();
+  if (configured) return configured;
+  // shortcut: trên Vercel không có DATABASE_URL thì lưu tạm ở /tmp để không lỗi read-only; gắn Turso/LibSQL để lưu bền vĩnh viễn
+  if (process.env.VERCEL === "1") return "file:/tmp/app.db";
+  return "file:data/app.db";
 }
 
 function getClient(): Client {
