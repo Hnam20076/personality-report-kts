@@ -36,11 +36,7 @@ export function ReportViewClient() {
         <Link href="/" className="text-sm font-medium text-blue-700 hover:underline">
           &larr; Quay lại danh sách công khai
         </Link>
-        <ReportActions
-          title={report.title}
-          fullName={report.fullName}
-          contentMd={report.contentMd}
-        />
+        <ReportActions report={report} />
       </div>
 
       <section className="no-print rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
